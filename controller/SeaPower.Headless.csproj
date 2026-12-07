@@ -13,6 +13,7 @@
     <Reference Include="Newtonsoft.Json" HintPath="$(Managed)/Newtonsoft.Json.dll" Private="false" />
     <Reference Include="Noesis.NoesisGUI" HintPath="$(Managed)/Noesis.NoesisGUI.dll" Private="false" />
     <Reference Include="Seapower-Scripts" HintPath="$(Managed)/Seapower-Scripts.dll" Private="false" />
+    <Reference Include="UniRx" HintPath="$(Managed)/UniRx.dll" Private="false" />
     <Reference Include="UnityEngine" HintPath="$(Managed)/UnityEngine.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(Managed)/UnityEngine.CoreModule.dll" Private="false" />
   </ItemGroup>

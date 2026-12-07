@@ -100,7 +100,11 @@ def advance(mailbox, state, seconds, interval, speed, ack_messages=False):
             return
         if not ack["acknowledged"]:
             raise RuntimeError(f"Message acknowledgement stopped: {ack['reason']}")
-        acks_without_progress += 1
+        after_ack = ack["status"]["elapsed_seconds"]
+        if not math.isfinite(after_ack) or after_ack < elapsed:
+            raise RuntimeError("The game clock is invalid or moved backwards on acknowledgement.")
+        acks_without_progress = 0 if after_ack > elapsed else acks_without_progress + 1
+        elapsed = after_ack
 
 
 def main():
