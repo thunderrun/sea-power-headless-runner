@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -22,9 +23,13 @@ public sealed class ScenarioController : BaseUnityPlugin
     private string phase = "menu";
     private string loadError;
     private double deadline, pollAt;
+    private double pollInterval = 0.1;
     private string stepId;
-    private double stepTarget;
+    private double stepTarget, restoreSpeedAt;
+    private int stepSpeed, speedRestores;
     private int? seed;
+    private bool bridgeEnabled;
+    private readonly HashSet<Guid> handled = new HashSet<Guid>();
 
     private void Awake()
     {
@@ -34,6 +39,7 @@ public sealed class ScenarioController : BaseUnityPlugin
                 Path.GetFileName(Application.persistentDataPath) != Product)
                 throw new InvalidOperationException("Expected the isolated batch-mode game copy.");
 
+            bridgeEnabled = System.Environment.GetEnvironmentVariable("SEAPOWER_LAB_BRIDGE") == "1";
             runId = System.Environment.GetEnvironmentVariable("SEAPOWER_LAB_RUN_ID");
             if (!Guid.TryParseExact(runId, "N", out _))
                 throw new InvalidDataException("Expected a unique run ID.");
@@ -44,6 +50,7 @@ public sealed class ScenarioController : BaseUnityPlugin
                 !File.Exists(mission))
                 throw new FileNotFoundException("A scenario INI in the clone's StreamingAssets is required.");
             string mailbox = RequiredEnvironment("SEAPOWER_LAB_MAILBOX");
+            if (bridgeEnabled) pollInterval = 0.02;
             inbox = Directory.CreateDirectory(Path.Combine(mailbox, "in")).FullName;
             outbox = Directory.CreateDirectory(Path.Combine(mailbox, "out")).FullName;
             Write(Path.Combine(mailbox, "hello.json"), new {
@@ -77,15 +84,18 @@ public sealed class ScenarioController : BaseUnityPlugin
         if (phase == "waiting_for_menu" || phase == "loading") AdvanceLoad(now);
         if (stepId != null) AdvanceStep(now);
         if (now < pollAt) return;
-        pollAt = now + 0.1;
+        pollAt = now + pollInterval;
         foreach (string path in Directory.EnumerateFiles(inbox, "*.json"))
         {
             string id = Path.GetFileNameWithoutExtension(path);
-            if (!Guid.TryParseExact(id, "N", out _) || id == stepId) continue;
+            // Claim before dispatch. A missing or unpublishable reply never permits replay.
+            if (!Guid.TryParseExact(id, "N", out Guid requestId) || !handled.Add(requestId)) continue;
             if (File.Exists(ReplyPath(id))) continue;
             try
             {
-                JObject request = JObject.Parse(File.ReadAllText(path));
+                string text = null;
+                RetryMailboxIO(() => text = File.ReadAllText(path));
+                JObject request = JObject.Parse(text);
                 if ((string)request["run_id"] != runId) throw new InvalidDataException("Run ID mismatch.");
                 Dispatch(id, request);
             }
@@ -101,10 +111,15 @@ public sealed class ScenarioController : BaseUnityPlugin
     {
         switch ((string)request["op"])
         {
+            case "bridge":
+                if (phase != "menu") throw new InvalidOperationException("A scenario owns this session.");
+                Reply(id, LabBridge.Route(request));
+                break;
             case "status":
                 Reply(id, Status());
                 break;
             case "load":
+                if (bridgeEnabled) throw new InvalidOperationException("Use a separate session for campaign mode.");
                 if (phase != "menu") throw new InvalidOperationException("Start a fresh process for each scenario.");
                 if (request["seed"] != null && request["seed"].Type != JTokenType.Integer)
                     throw new InvalidDataException("Expected an integer seed.");
@@ -189,12 +204,13 @@ public sealed class ScenarioController : BaseUnityPlugin
         if (!(seconds >= 0.05 && seconds <= 3600)) throw new InvalidDataException("Seconds must be in [0.05, 3600].");
         if (request["speed"]?.Type != JTokenType.Integer) throw new InvalidDataException("Expected an integer speed.");
         int speed = (int)request["speed"];
-        if (Array.IndexOf(new[] { 1, 2, 3, 5, 10, 20, 30 }, speed) < 0)
+        if (Array.IndexOf(new[] { 1, 2, 3, 5, 10, 20, 30, 50, 100 }, speed) < 0)
             throw new InvalidDataException("Unsupported clock speed.");
 
-        if (Singleton<MissionManager>.Instance.MissionEnded)
+        string result = ResultReason();
+        if (result != null)
         {
-            Reply(id, new { reason = "mission_ended", status = Status() });
+            Reply(id, new { reason = result, status = Status() });
             return;
         }
         // Accept the normal mission briefing using its own Play button.
@@ -209,9 +225,23 @@ public sealed class ScenarioController : BaseUnityPlugin
             return;
         }
         stepTarget = GameTime.missionElapsedTime + seconds;
-        deadline = Time.realtimeSinceStartupAsDouble + Math.Max(30, seconds * 1.5);
+        double now = Time.realtimeSinceStartupAsDouble;
+        deadline = now + Math.Max(30, seconds * 1.5);
+        stepSpeed = speed;
+        speedRestores = 0;
+        restoreSpeedAt = now + 0.5;
         GameTime.SetTimeCompression(speed);
         stepId = id;
+    }
+
+    // A scenario can report an outcome while still allowing optional objectives.
+    // Stop the smoke test here and keep the native MissionEnded flag separate.
+    private static string ResultReason()
+    {
+        var manager = Singleton<MissionManager>.Instance;
+        if (manager.MissionEnded) return "mission_ended";
+        return manager._missionStatus == MissionManager.MissionStatus.Victory ||
+            manager._missionStatus == MissionManager.MissionStatus.Defeat ? "mission_result" : null;
     }
 
     private static bool MessagePaused() => Singleton<InputHandler>.InstanceExists(false) &&
@@ -219,8 +249,9 @@ public sealed class ScenarioController : BaseUnityPlugin
 
     private object AcknowledgeMessage()
     {
-        if (Singleton<MissionManager>.Instance.MissionEnded)
-            return new { acknowledged = false, reason = "mission_ended", status = Status() };
+        string result = ResultReason();
+        if (result != null)
+            return new { acknowledged = false, reason = result, status = Status() };
         if (!MessagePaused())
             return new { acknowledged = false, reason = "no_message", status = Status() };
 
@@ -250,41 +281,100 @@ public sealed class ScenarioController : BaseUnityPlugin
 
     private void AdvanceStep(double now)
     {
-        string reason;
-        if (!WorldReady()) reason = "world_closed";
-        else if (Singleton<MissionManager>.Instance.MissionEnded) reason = "mission_ended";
-        else if (MessagePaused()) reason = "message_pause";
-        else if (GameTime.missionElapsedTime >= stepTarget) reason = "target_reached";
-        else if (GameTime.IsPaused()) reason = "paused";
-        else if (now >= deadline) reason = "wall_deadline";
-        else return;
-        if (WorldReady() && !GameTime.IsPaused()) GameTime.Pause(muteSounds: false);
-        Reply(stepId, new { reason, target_elapsed_seconds = stepTarget, status = Status() });
+        bool ready = WorldReady();
+        string reason = ready ? ResultReason() : "world_closed";
+        if (reason == null)
+        {
+            if (MessagePaused()) reason = "message_pause";
+            else if (GameTime.missionElapsedTime >= stepTarget) reason = "target_reached";
+            else if (GameTime.IsPaused()) reason = "paused";
+            else if (now >= deadline) reason = "wall_deadline";
+            else
+            {
+                // Some events reduce compression. Leave radio sequences and pauses alone.
+                if (now >= restoreSpeedAt && GameTime.TimeCompression < stepSpeed &&
+                    !GameTime.RadioSequenceForcesNormalTime)
+                {
+                    GameTime.SetTimeCompression(stepSpeed);
+                    speedRestores++;
+                    restoreSpeedAt = now + 0.5;
+                }
+                return;
+            }
+        }
+        float speed = ready ? GameTime.TimeCompression : 0;
+        if (ready && !GameTime.IsPaused()) GameTime.Pause(muteSounds: false);
+        string id = stepId;
         stepId = null;
+        Reply(id, new {
+            reason, target_elapsed_seconds = stepTarget, requested_speed = stepSpeed,
+            speed_before_pause = speed, speed_restores = speedRestores, status = Status()
+        });
     }
 
     private object Status()
     {
-        bool ready = phase == "mission" && WorldReady();
+        string scene = SceneManager.GetActiveScene().name;
+        bool ready = (bridgeEnabled || phase == "mission") && WorldReady();
+        bool campaignReady = bridgeEnabled && scene == "background" && MenuReady();
+        string reportedPhase = phase;
+        string missionFile = mission;
+        if (bridgeEnabled)
+        {
+            // The campaign bridge drives its own scene changes outside AdvanceLoad.
+            reportedPhase = ready ? "mission" : scene == "linear-campaign" ? "campaign" :
+                campaignReady ? "menu" : "loading";
+            missionFile = ready ? Globals.currentMissionFilePath : null;
+        }
         return new {
-            phase, load_error = loadError, scene = SceneManager.GetActiveScene().name,
-            mission = Path.GetFileName(mission), seed_requested = seed,
+            campaign_ready = campaignReady,
+            phase = reportedPhase, load_error = loadError, scene,
+            mission = Path.GetFileName(missionFile), seed_requested = seed,
             mission_status = ready ? Singleton<MissionManager>.Instance._missionStatus.ToString() : null,
             mission_ended = ready && Singleton<MissionManager>.Instance.MissionEnded,
             elapsed_seconds = ready ? GameTime.missionElapsedTime : 0,
+            message_paused = ready && MessagePaused(),
             speed = ready ? GameTime.TimeCompression : 0, paused = ready && GameTime.IsPaused()
         };
     }
 
     private string ReplyPath(string id) => Path.Combine(outbox, id + ".json");
 
-    private void Reply(string id, object data, string error = null) => Write(ReplyPath(id),
-        new { profile = Profile, run_id = runId, id, ok = error == null, error, data });
+    private void Reply(string id, object data, string error = null)
+    {
+        try
+        {
+            Write(ReplyPath(id), new { profile = Profile, run_id = runId, id, ok = error == null, error, data });
+        }
+        catch (Exception failure)
+        {
+            // The operation may have succeeded. Do not issue a second error reply.
+            Logger.LogError($"Could not publish mailbox reply {id}. Outcome unknown to client. {failure}");
+        }
+    }
+
+    private static void RetryMailboxIO(Action operation)
+    {
+        // Windows can briefly lock files around publication. Retry only file I/O.
+        for (int retry = 0; ; retry++)
+        {
+            try
+            {
+                operation();
+                return;
+            }
+            catch (Exception error) when (retry < 7 && (error is IOException || error is UnauthorizedAccessException))
+            {
+                System.Threading.Thread.Sleep(15 * (retry + 1));
+            }
+        }
+    }
 
     private static void Write(string path, object value)
     {
         string temp = path + ".tmp";
-        File.WriteAllText(temp, JsonConvert.SerializeObject(value));
-        File.Move(temp, path);
+        string json = JsonConvert.SerializeObject(value);
+        RetryMailboxIO(() => File.WriteAllText(temp, json));
+        RetryMailboxIO(() => File.Move(temp, path));
     }
 }

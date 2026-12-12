@@ -4,9 +4,10 @@ param(
     [Parameter(Mandatory)][string]$LabDirectory,
     [Parameter(Mandatory)][string]$Mission,
     [ValidateRange(1, 3600)][int]$Seconds = 5,
-    [ValidateSet(1, 2, 3, 5, 10, 20, 30)][int]$Speed = 1,
+    [ValidateSet(1, 2, 3, 5, 10, 20, 30, 50, 100)][int]$Speed = 1,
     [ValidateRange(10, 300)][int]$HandshakeTimeout = 90,
     [scriptblock]$OnReady,
+    [switch]$RevealAllBridge,
     [switch]$AcknowledgeMessages
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,9 @@ $file = Get-Item -LiteralPath ([IO.Path]::GetFullPath($Mission, $assets))
 if ($file.PSIsContainer -or $file.Extension -ine '.ini' -or
     -not $file.FullName.StartsWith($assets + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The mission must be a scenario .ini inside the cloned StreamingAssets directory.'
+}
+if ($RevealAllBridge -and (-not $OnReady -or -not (Test-Path -LiteralPath (Join-Path $assets 'dsh-spmcp/SeaPowerAgentBridge.dll') -PathType Leaf))) {
+    throw '-RevealAllBridge requires -OnReady and a local dsh-spmcp bridge in the lab.'
 }
 $marker = Get-Content -LiteralPath (Join-Path $stage 'headless-lab.json') -Raw | ConvertFrom-Json
 $identity = @(Get-Content -LiteralPath (Join-Path $data 'app.info'))
@@ -52,6 +56,7 @@ try {
         SEAPOWER_LAB_MAILBOX = $mailbox
         SEAPOWER_LAB_RUN_ID = $id
         SEAPOWER_LAB_MISSION = $file.FullName
+        SEAPOWER_LAB_BRIDGE = if ($RevealAllBridge) { '1' } else { $null }
         DOORSTOP_DISABLE = $null
     }
     $unityLog = Join-Path $run 'unity.log'

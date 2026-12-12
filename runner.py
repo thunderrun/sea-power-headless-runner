@@ -11,12 +11,23 @@ import uuid
 
 
 PROFILE = "seapower-headless-v1"
-SPEEDS = (1, 2, 3, 5, 10, 20, 30)
+SPEEDS = (1, 2, 3, 5, 10, 20, 30, 50, 100)
 MAX_ACKS_WITHOUT_PROGRESS = 4
 
 
+def retry_sharing_violation(operation):
+    """A newly published mailbox file can briefly be locked on Windows."""
+    for attempt in range(8):
+        try:
+            return operation()
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.015 * (attempt + 1))
+
+
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(retry_sharing_violation(lambda: path.read_text(encoding="utf-8-sig")))
 
 
 class Mailbox:
@@ -39,18 +50,18 @@ class Mailbox:
         temporary = request_path.with_suffix(".tmp")
         message = {"op": op, "run_id": self.run_id, **params}
         temporary.write_text(json.dumps(message, allow_nan=False), encoding="utf-8")
-        temporary.replace(request_path)
+        retry_sharing_violation(lambda: temporary.replace(request_path))
         deadline = time.monotonic() + timeout
         while not response_path.is_file():
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"No reply for {op} ({request_id}); request outcome is unknown.")
-            time.sleep(0.1)
+            time.sleep(0.01 if op == "bridge" else 0.1)
         reply = read_json(response_path)
         if (reply.get("profile"), reply.get("run_id"), reply.get("id")) != (
             PROFILE, self.run_id, request_id
         ):
             raise RuntimeError("The reply does not belong to this request.")
-        request_path.unlink()
+        retry_sharing_violation(request_path.unlink)
         if reply.get("ok") is not True:
             raise RuntimeError(f"Game refused {op}: {reply.get('error')}")
         return reply["data"]
@@ -68,9 +79,18 @@ class Mailbox:
         raise TimeoutError("The scenario did not finish loading.")
 
 
+def has_result(state):
+    """Stop a smoke observation on an outcome, even before the native end flag."""
+    return state.get("mission_ended") is True or state.get("mission_status") in ("Victory", "Defeat")
+
+
 def advance(mailbox, state, seconds, interval, speed, ack_messages=False):
-    """Yield journal events and resume interrupted steps against the original clock target."""
+    """Observe up to a clock target or the first result, clearing notices only to resume."""
+    if has_result(state):
+        return
     elapsed = state["elapsed_seconds"]
+    if not math.isfinite(elapsed):
+        raise RuntimeError("The initial game clock is invalid.")
     target = elapsed + seconds
     acks_without_progress = 0
     while elapsed < target:
@@ -78,7 +98,7 @@ def advance(mailbox, state, seconds, interval, speed, ack_messages=False):
         receipt = mailbox.request("step", seconds=remaining, speed=speed,
                                   timeout=max(30, 1.5 * remaining) + 15)
         yield {"op": "step", "data": receipt}
-        if receipt["reason"] == "mission_ended":
+        if receipt["reason"] in ("mission_ended", "mission_result") or has_result(receipt["status"]):
             return
         current = receipt["status"]["elapsed_seconds"]
         if not math.isfinite(current) or current < elapsed:
@@ -90,13 +110,15 @@ def advance(mailbox, state, seconds, interval, speed, ack_messages=False):
         elapsed = current
         if receipt["reason"] == "target_reached":
             continue
+        if receipt["reason"] == "message_pause" and elapsed >= target:
+            return
         if receipt["reason"] != "message_pause" or not ack_messages:
             raise RuntimeError(f"Simulation stopped: {receipt['reason']}")
         if acks_without_progress >= MAX_ACKS_WITHOUT_PROGRESS:
             raise RuntimeError("Repeated message pauses without clock progress.")
         ack = mailbox.request("ack")
         yield {"op": "ack", "data": ack}
-        if ack["status"]["mission_ended"]:
+        if has_result(ack["status"]):
             return
         if not ack["acknowledged"]:
             raise RuntimeError(f"Message acknowledgement stopped: {ack['reason']}")
@@ -117,7 +139,7 @@ def main():
     parser.add_argument("--interval", type=float, default=30, help="Simulated seconds per journal entry")
     parser.add_argument("--speed", type=int, choices=SPEEDS, default=1)
     parser.add_argument("--ack-messages", action="store_true",
-                        help="Acknowledge scripted message pauses and record how each was cleared")
+                        help="Acknowledge scripted notices to resume a step, stopping at choices or results")
     parser.add_argument("--journal", type=Path, help="Create a new JSONL file (existing files are preserved)")
     args = parser.parse_args()
     if args.seed is not None and (not args.load or not -(2**31) <= args.seed < 2**31):

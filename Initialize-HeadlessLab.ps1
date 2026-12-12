@@ -38,6 +38,7 @@ Get-Command dotnet, robocopy -ErrorAction Stop | Out-Null
 [IO.Directory]::CreateDirectory($lab) | Out-Null
 $lock = [IO.File]::Open((Join-Path $lab 'initialize.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $temporary = Join-Path $lab ('game-staging-' + [guid]::NewGuid().ToString('N'))
+$complete = $false
 try {
     if (Test-Path -LiteralPath $stage) { throw "A game directory already exists at $stage. Use the existing lab or choose a fresh directory." }
     [IO.Directory]::CreateDirectory($temporary) | Out-Null
@@ -67,7 +68,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $temporary 'steam_appid.txt'), '1286220', [Text.Encoding]::ASCII)
     Expand-Archive -LiteralPath $archive -DestinationPath $temporary -Force
     $build = Join-Path $lab 'build'
-    & dotnet build $project --configuration Release --output $build "-p:SeaPowerRoot=$temporary" | Out-Host
+    & dotnet build $project --disable-build-servers --configuration Release --output $build "-p:SeaPowerRoot=$temporary" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The headless controller build failed.' }
     $plugins = [IO.Directory]::CreateDirectory((Join-Path $temporary 'BepInEx/plugins'))
     $controller = Join-Path $plugins.FullName 'SeaPower.Headless.dll'
@@ -80,12 +81,23 @@ try {
         source_exe_version = (Get-Item -LiteralPath (Join-Path $game 'Sea Power.exe')).VersionInfo.FileVersion
     }
     $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $temporary 'headless-lab.json')
-    [IO.Directory]::Move($temporary, $stage)
+    # The compiler and virus scanners may briefly hold handles in the staged tree.
+    # Retain a complete, verified staging copy if publishing the directory fails.
+    $complete = $true
+    for ($attempt = 1; $attempt -le 20; $attempt++) {
+        try { [IO.Directory]::Move($temporary, $stage); break }
+        catch {
+            if ($attempt -eq 20 -or (Test-Path -LiteralPath $stage)) {
+                throw "Could not rename the completed lab at $temporary to $stage. Release open handles and retry the rename. $_"
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
     Write-Output "Initialized $stage"
 } finally {
     $lock.Dispose()
     # Remove only this invocation's randomly named temporary copy after failure.
-    if ([IO.Directory]::Exists($temporary)) {
+    if (-not $complete -and [IO.Directory]::Exists($temporary)) {
         $leftover = Get-Item -LiteralPath $temporary
         if ($leftover.Parent.FullName -ne $lab -or $leftover.Name -notmatch '^game-staging-[a-f0-9]{32}$' -or
             ($leftover.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unexpected staging path: $temporary" }

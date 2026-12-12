@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Mission,
     [ValidateRange(1, 100)][int]$Count = 1,
     [ValidateRange(1, 3600)][int]$Seconds = 5,
-    [ValidateSet(1, 2, 3, 5, 10, 20, 30)][int]$Speed = 1,
+    [ValidateSet(1, 2, 3, 5, 10, 20, 30, 50, 100)][int]$Speed = 1,
     [switch]$AcknowledgeMessages
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,8 @@ for ($iteration = 1; $iteration -le $Count; $iteration++) {
         throw "The smoke test observed no simulation clock advance. See $($session.journal)"
     }
     $advanced = $last.data.status.elapsed_seconds - $first.data.elapsed_seconds
-    if ($advanced + 0.000001 -lt $Seconds -and -not $last.data.status.mission_ended) {
+    if ($advanced + 0.000001 -lt $Seconds -and -not $last.data.status.mission_ended -and
+        $last.data.status.mission_status -notin @('Victory', 'Defeat')) {
         throw "The simulation stopped short of the requested interval. See $($session.journal)"
     }
     [pscustomobject]@{
