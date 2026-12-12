@@ -42,6 +42,7 @@ output = Path(sys.argv[3])
 output.mkdir(exist_ok=True)
 (output / "args.json").write_text(json.dumps(sys.argv[1:]))
 (output / "manifest.json").write_text(json.dumps(dict(status="complete", result={})))
+print("Test campaign completed")
 """, encoding="utf-8")
 
     def launch(self, *options):
@@ -53,6 +54,8 @@ output.mkdir(exist_ok=True)
     def test_passes_session_and_exact_opt_in_arguments(self):
         run = self.launch("-RevealAll", "-Attempts", "3", "-Through", "19", "-StopOnPerfect")
         self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((self.root / "campaign.log").read_text(encoding="utf-8-sig").strip(),
+                         "Test campaign completed")
         self.assertEqual(json.loads((self.output / "args.json").read_text()),
                          [str(self.receipt), str(self.start), str(self.output), "--attempts", "3",
                           "--through", "19", "--reveal-all", "--stop-on-perfect"])

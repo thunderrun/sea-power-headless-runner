@@ -129,6 +129,15 @@ class CampaignBridgeTests(unittest.TestCase):
         self.assertFalse(self.bridge.simulate(self.fail, limit=500))
         self.assertEqual(self.game.writes, [])
 
+    def test_radio_owns_the_clock_until_the_announcement_finishes(self):
+        self.game.queue("/mission", mission(timeCompression=1, radioForcesNormalTime=True),
+                        mission(missionSeconds=130, timeCompression=1, radioForcesNormalTime=True),
+                        mission(missionSeconds=200, timeCompression=1, radioForcesNormalTime=False),
+                        mission(missionSeconds=210, debriefOpen=True))
+        self.game.queue("/mission/popups", {"modals": []})
+        self.assertTrue(self.bridge.simulate(Mock()))
+        self.assertEqual(self.game.writes, [("/time", {"paused": False, "compression": 100})])
+
     def test_external_close_aborts_even_when_the_previous_result_is_still_visible(self):
         running = mission(missionStatus="InProgress")
         self.game.queue("/mission", running, mission(scene="background", inMission=False, debriefOpen=True))

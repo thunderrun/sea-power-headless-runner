@@ -43,7 +43,9 @@ if ($StopOnPerfect) { $campaignArguments += '--stop-on-perfect' }
 $onReady = {
     param($session)
     $launch = Join-Path $session.run_dir 'launch.json'
-    & python $campaignClient $launch @campaignArguments | Out-Host
+    $progressFile = Join-Path $session.run_dir 'campaign.log'
+    Write-Host "Campaign log $progressFile"
+    & python -u $campaignClient $launch @campaignArguments | Tee-Object -LiteralPath $progressFile | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "Campaign client exited with code $LASTEXITCODE. Check $campaignManifest and $launch"
     }
@@ -56,6 +58,7 @@ if ($report.status -ne 'complete') { throw "Campaign batch stopped with status $
 [pscustomobject]@{
     run_id = $run.run_id
     launch = Join-Path $run.run_dir 'launch.json'
+    log = Join-Path $run.run_dir 'campaign.log'
     manifest = $campaignManifest
     best = Join-Path $destination 'best.sav'
     combat_complete = $report.result.combat_complete

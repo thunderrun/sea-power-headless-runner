@@ -56,7 +56,7 @@ The first reported victory or defeat stops a standalone observation. The receipt
 
 The campaign client uses **full information**, including units normally hidden from the player. It requires explicit `-RevealAll` for each launch. Ordinary smoke runs work without the bridge.
 
-1. Use a compatible [Sea Power Agent Bridge](https://github.com/thunderrun/dsh-seapower-mcp/tree/298cb8191289b8761d798f9eac6b1a33cf40cd17) build with campaign support. The lab needs `game\Sea Power_Data\StreamingAssets\dsh-spmcp\SeaPowerAgentBridge.dll`. The campaign launcher checks for the local DLL and performs no installation.
+1. Use a compatible [Sea Power Agent Bridge](https://github.com/thunderrun/dsh-seapower-mcp/tree/bb505bafda9e8e40a8fcf7ce47ffa94ac79bdd1b) build with campaign support. The lab needs `game\Sea Power_Data\StreamingAssets\dsh-spmcp\SeaPowerAgentBridge.dll`. The campaign launcher checks for the local DLL and performs no installation. This revision also exposes `radioForcesNormalTime` so the client can wait for the game to release the clock.
 2. Choose a South Atlantic UK campaign `.sav` or a matching `*_campaign.ini` sidecar. A standalone mission save cannot supply the campaign history. The client copies the checkpoint into the private profile for each attempt.
 3. Pick a new or empty output directory. Keep the original starting file for resume checks.
 
@@ -82,13 +82,18 @@ To continue the same batch, use the original start file and output directory. In
 .\Invoke-CampaignBatch.ps1 -LabDirectory $lab -Start $start -OutputDirectory $output `
     -RevealAll -Through 25 -Attempts 2 -StopOnPerfect
 python .\campaign_results.py (Join-Path $output 'best.sav')
+python .\campaign_report.py (Join-Path $output 'manifest.json') --output (Join-Path $output 'report.md')
 ```
+
+The Markdown report verifies the selected save chain against the manifest and reads each native debrief. It counts the number of units in each loss row. Several units of the same kind can share a row. Check the separate allied loss indicators as well. A missing verdict on a rejected attempt can mean that the game returned to the campaign without recording the failed mission.
 
 `-Attempts` defaults to two trials per mission, including previously recorded trials. Each trial starts from a private copy of the selected checkpoint. `campaign_results.rank` compares native completion, outcome, progression, penalties, losses, victory grade and score. A completed defeat is eligible at events 3 and 18 when no victory was found. `-StopOnPerfect` can end the search early after a decisive victory with zero recorded ship, aircraft and helicopter losses, zero civilian penalties and no reported allied or amphibious loss. Results are relative to the attempts tried.
 
 ### Inspect or resume a batch
 
 `manifest.json` records each source checkpoint, attempt, result, selected save and SHA-256 digest. The numbered saves preserve individual candidates. `best.sav` mirrors the most recently selected checkpoint. Keep these files together.
+
+The launcher prints the path of a per-run `campaign.log` alongside `launch.json`. Follow it with `Get-Content -LiteralPath $log -Tail 12 -Wait` in a second PowerShell session, using the printed path as `$log`. A trial may stay at normal speed during radio dialogue. Check the log and running process before attempting recovery.
 
 | Manifest status | Meaning and next step |
 | --- | --- |
@@ -133,6 +138,8 @@ python -c "import sys, batch; batch.reopen_last(sys.argv[1])" $output
 ```
 
 Results are relative to the attempted runs. Each stage keeps one checkpoint, so the winning path is a local comparison, with no guarantee of a global optimum. The campaign policy makes only ordinary game requests using the full unit list. It does not change scenario rules, damage, saved scores or unlocks. AI, rendering speed and availability of ships can affect the outcome. If the fleet differs from the stock UK start, review the deployment before committing to a long run.
+
+UK06 and UK07 share a cumulative amphibious loss count. The comparison prioritizes preserving this group over reducing task-force losses. Keep an alternative checkpoint if you want to compare that tradeoff over both missions. To branch, pass a numbered candidate as `-Start` with a new output directory. Only compare saves with the same campaign history up to the point where the runs diverge.
 
 ## Verification
 
