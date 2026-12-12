@@ -103,6 +103,17 @@ KillRows=
         self.assertTrue(self.read(body, 25)["full_campaign"])
         self.assertFalse(self.read(body.replace("Victory", "CompleteDefeat"), 25)["full_campaign"])
 
+    def test_completion_flags_can_precede_final_results(self):
+        body = "TaskForceModeCampaignCompleted=True\nTaskForceModeCampaignVictoryAcknowledged=True\n"
+        body += "".join(f"[Mission{i}]\nIsComplete=True\n" for i in (3, 6, 12, 14, 18, 19, 21, 25, 26))
+        body += "[Mission_25_TaskForceDebrief]\nMissionResult=Victory\n"
+        result = self.read(body, 25)
+        self.assertTrue(result["native_campaign_completed"])
+        self.assertTrue(result["native_victory_acknowledged"])
+        self.assertTrue(result["combat_complete"])
+        self.assertFalse(result["full_campaign"])
+        self.assertIsNone(self.read(PLAYED)["native_campaign_completed"])
+
     def test_rank_prioritizes_success_then_preservation_over_points(self):
         r = self.read(PLAYED)
         higher_score = dict(r, score=9999)

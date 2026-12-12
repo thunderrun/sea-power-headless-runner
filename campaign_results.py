@@ -105,6 +105,7 @@ def _mission(data, index):
 
 def _summary(data, missions):
     variables = data.get("CampaignVariables", {})
+    persistent = data.get("PersistentData", {})
 
     def flag(name):
         return _flag(variables.get(name, "").partition(",")[0])
@@ -125,8 +126,11 @@ def _summary(data, missions):
         "unlocked_indices": [i for i, m in missions.items() if m["unlocked"]],
         "combat_complete": combat_complete,
         "full_campaign": combat_complete and all(i in completed for i in EPILOGUE),
+        # These flags can both be set while two closing events are still pending.
+        "native_campaign_completed": _flag(persistent.get("TaskForceModeCampaignCompleted")),
+        "native_victory_acknowledged": _flag(persistent.get("TaskForceModeCampaignVictoryAcknowledged")),
         "campaign_losses": losses,
-        "campaign_score": _integer(data.get("PersistentData", {}).get("TaskForceCommanderTotalScore")),
+        "campaign_score": _integer(persistent.get("TaskForceCommanderTotalScore")),
         "amphibious_lost": _integer(amphibious[1]) if len(amphibious) > 1 else None,
         "lift_lost": [flag(f"UK_Lift{i}Lost") for i in range(1, 12)],
         "allied": {

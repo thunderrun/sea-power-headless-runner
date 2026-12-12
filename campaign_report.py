@@ -137,6 +137,9 @@ def report(manifest):
         f"**Combat complete** {_flag(summary['combat_complete'])} | "
         f"**Full campaign** {_flag(summary['full_campaign'])} | **Checkpoint** `{state['checkpoint']}`",
         "",
+        f"**Game completion flag** {_flag(summary['native_campaign_completed'])} | "
+        f"**Victory acknowledged** {_flag(summary['native_victory_acknowledged'])}",
+        "",
         f"Batch status `{state['status']}` applies to the requested scope. "
         "Full completion requires all main missions, a UK08 victory and closing events 26, 27 and 28.",
         "",
