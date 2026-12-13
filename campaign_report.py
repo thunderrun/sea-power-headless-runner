@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from batch import DEFEATS, SETBACKS
-from campaign_results import EPILOGUE, MAIN, MISSIONS, VICTORIES, _results
+from campaign_results import EPILOGUE, MAIN, MISSIONS, VICTORIES, _results, read_result
 
 
 def _checkpoint(folder, name, digest):
@@ -168,6 +168,14 @@ def report(manifest):
     lines.extend(["", "`Compared` counts eligible attempts in this batch. Results are relative to those trials. "
                   "Task force losses include all completed mission debriefs in the checkpoint. "
                   "A question mark means data is unavailable."])
+
+    if 18 in chosen:
+        # Read from the selected UK05 save. Later events may reuse campaign variables.
+        uk05 = read_result(path.parent / chosen[18][1], 18)
+        lines.extend(["", "## UK05 objectives", "",
+                      f"**San Luis sunk** {_flag(uk05['uk05_san_luis_sunk'])} | "
+                      f"**Sound cleared** {_flag(uk05['uk05_sound_cleared'])}", "",
+                      "The save records the final state. Check the mission clock in the run log for order."])
 
     categories = ("defeat", "draw", "rejected", "retryable", "unknown")
     exceptions = [(i, [counts[i][k] for k in categories]) for i in MAIN + EPILOGUE]

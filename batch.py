@@ -119,6 +119,8 @@ def _record(output, manifest, entry, candidate):
 
 def _perfect(result):
     return (result["result"] == "DecisiveVictory" and result["civilian_penalty"] == 0
+            and (result["index"] != 18 or (result.get("uk05_san_luis_sunk") is True
+                                           and result.get("uk05_sound_cleared") is True))
             and result["civilian_campaign_point_penalty"] == 0
             and all(count == 0 for count in result["losses"].values())
             and result["amphibious_lost"] in (None, 0)

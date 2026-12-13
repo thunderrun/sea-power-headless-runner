@@ -129,6 +129,8 @@ def _summary(data, missions):
         # These flags can both be set while two closing events are still pending.
         "native_campaign_completed": _flag(persistent.get("TaskForceModeCampaignCompleted")),
         "native_victory_acknowledged": _flag(persistent.get("TaskForceModeCampaignVictoryAcknowledged")),
+        "uk05_san_luis_sunk": flag("UK_SanLuisSunk"),
+        "uk05_sound_cleared": flag("UK05SoundCleared"),
         "campaign_losses": losses,
         "campaign_score": _integer(persistent.get("TaskForceCommanderTotalScore")),
         "amphibious_lost": _integer(amphibious[1]) if len(amphibious) > 1 else None,
@@ -169,6 +171,7 @@ def rank(result):
         result["full_campaign"], bool(result["complete"] and result["victory"]),
         bool(result["complete"]), len(result["completed"]),
         fewer(result["civilian_penalty"]), fewer(result["civilian_campaign_point_penalty"]),
+        result["index"] == 18 and result.get("uk05_san_luis_sunk") is True,
         fewer(result["amphibious_lost"]), fewer(allied["fitzroy_transport_lost"]),
         fewer(allied["conveyor_lost"]), fewer(allied["fort_austin_lost"]),
         fewer(losses["ship"]), fewer(sum(aircraft) if None not in aircraft else None),

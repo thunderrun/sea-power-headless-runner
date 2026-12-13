@@ -226,16 +226,30 @@ class Bridge:
             now = time.monotonic()
             if clock > last_clock:
                 last_clock, last_move, pending = clock, now, 0
+            # Restored UK05 saves can leave an empty message overlay at the exit.
+            # The caller uses the native debrief exit and verifies the resulting save.
+            if (isinstance(policy, Player) and policy.index == 18
+                    and mission["missionStatus"] == "Victory" and mission.get("paused")
+                    and mission["messagePaused"] and not mission["menuOpen"]
+                    and not popup.get("briefingOpen") and now - last_move >= 3):
+                done = {o["id"] for o in mission["objectives"] if o["status"] == 1}
+                if {"DestroySanLuis", "SweepFalklandSound", "PreserveShip"} <= done:
+                    print("UK05 all objectives confirmed at exit", round(clock), flush=True)
+                    return True
             if clock > limit or now - started > wall_limit or now - last_move > 60:
                 print("attempt limit reached", round(clock), flush=True)
                 return False
             if not mission["messagePaused"] and not mission["menuOpen"]:
                 policy(mission)
+                if isinstance(policy, Player) and policy.stop_reason:
+                    print(policy.stop_reason, round(clock), flush=True)
+                    return False
                 # Some scripts temporarily own the clock. On older bridges, bound
                 # the rate of restore requests even if they don't expose the flag.
-                if (mission["timeCompression"] < 100 and not mission.get("radioForcesNormalTime")
+                rate = 10 if isinstance(policy, Player) and policy.index == 18 and clock < 60 else 100
+                if (mission["timeCompression"] < rate and not mission.get("radioForcesNormalTime")
                         and now >= next_restore):
-                    self.api("time", {"paused": False, "compression": 100})
+                    self.api("time", {"paused": False, "compression": rate})
                     next_restore = now + 1.0
             time.sleep(.32)
 
@@ -264,6 +278,7 @@ class Player:
         self.orders = {}
         self.next_check = 0
         self.moves = []
+        self.stop_reason = None
 
     def order(self, unit, op, **body):
         self.moves.append((f"units/{unit['id']}/{op}", body))
@@ -293,7 +308,7 @@ class Player:
         self.clock = mission["missionSeconds"]
         if self.clock < self.next_check:
             return
-        self.next_check = self.clock + 25
+        self.next_check = self.clock + (3 if self.index == 18 and self.clock < 60 else 25)
         self.objectives = {o["id"]: o["status"] for o in mission["objectives"]}
         self.units = [u for u in self.bridge.api("units")["units"]
                       if not u["destroyed"] and u["isUnit"] and "Raft" not in u["name"]]
@@ -305,8 +320,9 @@ class Player:
             if self.index in (6, 14, 25):
                 self.sites = self.bridge.map_sites(self.index, self.opponents)
                 print("mapped sites", sorted(self.sites), flush=True)
-            for ship in self.ships:
-                self.auto(ship)
+            if self.index != 18:
+                for ship in self.ships:
+                    self.auto(ship)
         getattr(self, MISSIONS[self.index].lower())()
         for move, response in zip(self.moves, self.bridge.many(*self.moves)):
             if response.get("error") and not move[0].endswith("/engage"):
@@ -404,24 +420,110 @@ class Player:
                 self.order(ship, "speed", knots=28)
 
     def uk05(self):
-        # The generated mission already supplies a route through the channel.
+        # Mission18 is generated from the campaign. Only the fixed ship's own
+        # flight is eligible, and victory by transit alone is insufficient.
+        if not self.ships:
+            return
+        ship = self.ships[0]
         if not self.started:
-            self.leaders = [s["id"] for s in self.ships
-                            if not self.bridge.api(f"units/{s['id']}")["formationWingman"]]
-        for ship in self.ships:
-            if ship["id"] not in self.leaders:
-                continue
-            if self.attempt >= 4 and not self.started:
+            self.uk05_state = "waiting"
+            self.pending_uid = None
+            self.flight_id = None
+            self.order(ship, "waypointClear")
+            self.order(ship, "speed", knots=0)
+        if self.objectives.get("DestroySanLuis") == 1:
+            if self.uk05_state not in ("returning", "transit"):
+                print("UK05 DestroySanLuis confirmed", round(self.clock), flush=True)
+                flight = next((u for u in self.planes if u["id"] == self.flight_id), None)
+                if flight:
+                    self.order(flight, "rtb")
+                self.uk05_state = "returning"
+                self.recall_at = self.clock
+            if self.uk05_state == "returning":
+                if (self.attempt % 3 != 1 and self.clock - self.recall_at < 2400
+                        and any(u["id"] == self.flight_id for u in self.planes)):
+                    return
+                self.uk05_state = "transit"
+                print("UK05 transit", round(self.clock), flush=True)
+                self.auto(ship)
                 self.go(ship, (-51.856795, -59.696114))
                 for lat, lon in [(-51.799, -59.516622), (-51.728, -59.405),
                                  (-51.592, -59.294), (-51.409, -59.161), (-51.2395, -59.098)]:
                     self.order(ship, "move", lat=lat, lon=lon)
-            if self.attempt >= 3 and self.clock < 1400:
-                guard = next((u for u in self.opponents if u["name"].startswith("GC-83")), None)
-                if guard:
-                    self.assign(ship, guard, 180)
             if ship["speedKts"] < 30:
                 self.order(ship, "speed", knots=34)
+            return
+        if abs(ship.get("speedKts", 0)) > .5 and self.started:
+            self.order(ship, "speed", knots=0)
+        if self.clock > 6000:
+            self.stop_reason = "UK05 helicopter objective timed out before transit"
+            return
+        goal = next((u for u in self.opponents if u["sub"] and u["name"].startswith("San Luis")), None)
+        if not goal:
+            # A unit can disappear a frame before the mission script runs.
+            return
+        if self.flight_id is None:
+            self.uk05_launch(ship)
+        if self.flight_id is None:
+            return
+        flight = next((u for u in self.planes if u["id"] == self.flight_id), None)
+        if not flight:
+            if self.clock - self.flight_seen > 100:
+                self.stop_reason = "UK05 flight unavailable before objective credit"
+            return
+        self.flight_seen = self.clock
+        if self.uk05_state == "airborne":
+            reply, = self.bridge.many((f"units/{self.flight_id}/dip_sonar", {
+                "lat": goal["lat"], "lon": goal["lon"], "clear_existing": True}))
+            if reply.get("refused") or reply.get("error") or reply.get("ok") is False:
+                return
+            self.uk05_state = "search"
+            print("UK05 search started", round(self.clock), flush=True)
+        elif self.uk05_state == "search":
+            # This runner is reveal-only. Select the scripted objective by its
+            # game ID and let the game accept or decline the high-level order.
+            if not self.bridge.api(f"units/{self.flight_id}").get("waypointCount"):
+                self.assign(flight, goal)
+
+    def uk05_launch(self, ship):
+        prefix = f"units/{ship['id']}/"
+        airborne = self.bridge.api(prefix + "airborne")["aircraft"]
+        child = next((u for u in airborne if u.get("isHelicopter") and not u.get("destroyed")
+                      and u.get("className") == "Wessex HAS.3" and u.get("objectId")), None)
+        if child and "isInFlight" in child and child["isInFlight"] is not True:
+            if self.clock > 1300:
+                self.stop_reason = "UK05 helicopter never left the deck"
+            return
+        if child:
+            self.flight_id = int(child["objectId"])
+            self.flight_seen = self.clock
+            self.uk05_state = "airborne"
+            print("UK05 flight", self.flight_id, "isInFlight", child.get("isInFlight"), round(self.clock), flush=True)
+            return
+        if self.clock > 1300:
+            self.stop_reason = "UK05 launch timed out"
+            return
+        if self.uk05_state == "submitted":
+            return
+        tasks = self.bridge.api(prefix + "decktasks")["tasks"]
+        for task in tasks:
+            # The campaign can reserve the sole aircraft indefinitely. Release
+            # only this exact pre-staged reservation, then wait for the roster.
+            if (task.get("clrType") == "PendingLaunchTask" and task.get("aircraftType") == "Wessex HAS.3"
+                    and task.get("duration", 0) < 0 and task.get("label") == "Ready to Launch"
+                    and task.get("uid") and not task.get("cancelled") and not self.pending_uid):
+                self.pending_uid = task["uid"]
+                self.order(ship, "abort", task=self.pending_uid, delayed=True)
+        if tasks:
+            return
+        deck = self.bridge.api(prefix + "deck").get("deck") or {}
+        if deck.get("launchInProgress"):
+            return
+        if any(a["fileName"] == "rn_wessex_has3" and a["number"] > 0 for a in deck.get("airgroupOnBoard", [])):
+            self.order(ship, "launch", aircraft="rn_wessex_has3", loadout="ASW",
+                       mission="SearchAndDestroyASW", launch_count=1)
+            self.uk05_state = "submitted"
+            print("UK05 Wessex requested", round(self.clock), flush=True)
 
     def coastal_group(self, west_of, station):
         if not self.started:
@@ -656,6 +758,34 @@ def final_deployment(bridge, deployment):
     print("UK08 group", sorted(actual), flush=True)
 
 
+def uk05_deployment(bridge, deployment, attempt):
+    """Use the fixed campaign slot, including checkpoints saved with a different ship."""
+    slot = "Taskforce1Vessel1"
+    roster = {u["name"].split()[0]: u["name"]
+              for tf in deployment["taskForces"] for u in tf["units"]
+              if not u["isAirUnit"] and u["name"] and not u["isUnderRepair"]
+              and u["typeName"] in ("Destroyer", "Frigate") and u["damage"] == "No Damage"}
+    available = [roster[name] for name in ("Glamorgan", "Antrim") if name in roster]
+    if not available:
+        raise RuntimeError("UK05 needs an available Glamorgan or Antrim for the helicopter objective.")
+    selected = available[(attempt - 1) % len(available)]
+
+    def members(state):
+        return {s["name"] for z in state["zones"] if z["id"] == slot for s in z["ships"]}
+
+    if members(deployment) != {selected}:
+        assignments = {selected: slot}
+        receipt = bridge.api("campaign/deploy", {"assignments": assignments, "validate_only": True})
+        if not receipt.get("validated"):
+            raise RuntimeError("UK05 deployment failed validation.")
+        bridge.api("campaign/deploy", {"assignments": assignments})
+        deployment = bridge.api("campaign/deployment")
+    if members(deployment) != {selected} or not deployment["selectedMission"]["canPlay"]:
+        raise RuntimeError("UK05 fixed deployment slot does not match the selection.")
+    print("fixed position", selected, flush=True)
+    return deployment
+
+
 def play(bridge, source, index, attempt):
     print("start", index, attempt, flush=True)
     deployment = bridge.load(source, index)
@@ -680,26 +810,18 @@ def play(bridge, source, index, attempt):
                     assignments[unit["name"]] = "LogisticsGuard"
         if len(assignments) == 5:
             bridge.api("campaign/deploy", {"assignments": assignments})
-    if index == 18 and not deployment["selectedMission"]["canPlay"]:
-        ships = [u for tf in deployment["taskForces"] for u in tf["units"]
-                 if not u["isAirUnit"] and u["typeName"] in ("Destroyer", "Frigate")
-                 and not u["isUnderRepair"] and u["damage"] == "No Damage"]
-        order = ("Alacrity", "Antrim", "Glamorgan", "Glamorgan", "Glamorgan", "Antrim", "Coventry")
-        available = [u["name"] for prefix in order for u in ships if u["name"].startswith(prefix)]
-        if not available:
-            raise RuntimeError("No eligible ship for the fixed starting position.")
-        selected = available[(attempt - 1) % len(available)]
-        print("fixed position", selected, flush=True)
-        bridge.api("campaign/deploy", {"assignments": {selected: "Taskforce1Vessel1"}})
+    if index == 18:
+        deployment = uk05_deployment(bridge, deployment, attempt)
     if index in (19, 21):
         screen(bridge, deployment, attempt)
     if index == 25:
         final_deployment(bridge, deployment)
     bridge.launch(index, deployment)
-    ended = bridge.simulate(Player(bridge, index, attempt), limit=7300 if index == 3 else 12000)
+    player = Player(bridge, index, attempt)
+    ended = bridge.simulate(player, limit={3: 7300, 18: 39000}.get(index, 12000))
     bridge.exit()
     if not ended:
-        raise RetryableError("Clock limit reached and the mission was closed.")
+        raise RetryableError(player.stop_reason or "Clock limit reached and the mission was closed.")
     return bridge.save(index)
 
 

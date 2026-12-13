@@ -48,6 +48,21 @@ class BatchTests(unittest.TestCase):
                          (self.output / "best.sav").read_bytes())
         return result
 
+    def test_uk05_retains_objective_credit_over_a_higher_score(self):
+        append(self.start, "".join(event(i) for i in MAIN if i < 18))
+
+        def play(path, index, attempt):
+            self.assertEqual(index, 18)
+            return append(path, event(index, "DecisiveVictory", score=1000 // attempt) +
+                          "[CampaignVariables]\nUK05SoundCleared=True,0,\n" +
+                          f"UK_SanLuisSunk={attempt == 2},0,\n")
+
+        state = self.run_trials(play, through=18, attempts=3, stop_on_perfect=True)
+        self.assertEqual(len(state["attempts"]), 2)
+        self.assertTrue(state["result"]["uk05_san_luis_sunk"])
+        self.assertTrue(state["result"]["uk05_sound_cleared"])
+        self.assertEqual(state["result"]["score"], 500)
+
     def test_ranks_independent_trials_then_reuses_selected_checkpoint(self):
         calls = []
         original = self.start.read_bytes()

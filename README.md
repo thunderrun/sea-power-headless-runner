@@ -56,7 +56,7 @@ The first reported victory or defeat stops a standalone observation. The receipt
 
 The campaign client uses **full information**, including units normally hidden from the player. It requires explicit `-RevealAll` for each launch. Ordinary smoke runs work without the bridge.
 
-1. Use a compatible [Sea Power Agent Bridge](https://github.com/thunderrun/dsh-seapower-mcp/tree/bb505bafda9e8e40a8fcf7ce47ffa94ac79bdd1b) build with campaign support. The lab needs `game\Sea Power_Data\StreamingAssets\dsh-spmcp\SeaPowerAgentBridge.dll`. The campaign launcher checks for the local DLL and performs no installation. This revision also exposes `radioForcesNormalTime` so the client can wait for the game to release the clock.
+1. Use a compatible [Sea Power Agent Bridge](https://github.com/thunderrun/dsh-seapower-mcp/tree/cb7d30c201c924b646b86498c8df86fc335bbd35) build with campaign support. The lab needs `game\Sea Power_Data\StreamingAssets\dsh-spmcp\SeaPowerAgentBridge.dll`. The campaign launcher checks for the local DLL and performs no installation. This revision exposes `radioForcesNormalTime` and the native `isInFlight` flag for each registered aircraft.
 2. Choose a South Atlantic UK campaign `.sav` or a matching `*_campaign.ini` sidecar. A standalone mission save cannot supply the campaign history. The client copies the checkpoint into the private profile for each attempt.
 3. Pick a new or empty output directory. Keep the original starting file for resume checks.
 
@@ -94,6 +94,14 @@ The Markdown report verifies the selected save chain against the manifest and re
 `manifest.json` records each source checkpoint, attempt, result, selected save and SHA-256 digest. The numbered saves preserve individual candidates. `best.sav` mirrors the most recently selected checkpoint. Keep these files together.
 
 The launcher prints the path of a per-run `campaign.log` alongside `launch.json`. Follow it with `Get-Content -LiteralPath $log -Tail 12 -Wait` in a second PowerShell session, using the printed path as `$log`. A trial may stay at normal speed during radio dialogue. Check the log and running process before attempting recovery.
+
+### Replay UK05
+
+Start a separate batch with `-Through 18` and a UK04 campaign result that has UK05 still open. The runner selects Glamorgan or Antrim, verifies the fixed slot and checks the Wessex flight state. It waits for the game to mark `DestroySanLuis` complete before starting the transit. If the helicopter is unavailable or the objective times out, the runner closes that trial and records the reason. The UK05 time budget allows for slower transits after damage.
+
+Check the clock entries for `UK05 DestroySanLuis confirmed` and `UK05 transit` in order. For a full UK05 success look for a winning debrief plus `uk05_san_luis_sunk` and `uk05_sound_cleared` in the selected result. A saved defeat can still unlock the next event. The final objective flags do not establish their order on their own.
+
+### Interpret the manifest
 
 | Manifest status | Meaning and next step |
 | --- | --- |

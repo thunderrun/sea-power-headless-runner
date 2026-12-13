@@ -9,7 +9,7 @@ import unittest
 from contextlib import ExitStack, redirect_stdout
 from unittest.mock import Mock, patch
 
-from campaign import Bridge, popup_action
+from campaign import Bridge, Player, popup_action
 
 
 def mission(**changes):
@@ -127,6 +127,19 @@ class CampaignBridgeTests(unittest.TestCase):
         self.game.queue("/mission", mission(missionSeconds=501))
         self.game.queue("/mission/popups", {"modals": []})
         self.assertFalse(self.bridge.simulate(self.fail, limit=500))
+        self.assertEqual(self.game.writes, [])
+
+    def test_restored_uk05_exit_requires_all_three_objectives_and_a_stalled_overlay(self):
+        result = mission(missionName="UK05_restored", messagePaused=True, paused=True,
+                         objectives=[{"id": name, "status": 1} for name in
+                                     ("DestroySanLuis", "SweepFalklandSound", "PreserveShip")])
+        self.game.queue("/mission/popups", {"modals": [], "briefingOpen": False})
+        self.game.queue("/mission", result)
+        self.assertTrue(self.bridge.simulate(Player(self.bridge, 18, 1), wall_limit=10))
+        for change in (dict(objectives=result["objectives"][1:]), dict(menuOpen=True),
+                       dict(missionStatus="InProgress"), dict(paused=False)):
+            self.game.queue("/mission", dict(result, **change))
+            self.assertFalse(self.bridge.simulate(Player(self.bridge, 18, 1), wall_limit=10))
         self.assertEqual(self.game.writes, [])
 
     def test_radio_owns_the_clock_until_the_announcement_finishes(self):

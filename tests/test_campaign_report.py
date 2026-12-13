@@ -156,6 +156,7 @@ UK_Lift1Lost=True,0,
         self.batch(attempts=1)
         text = report(self.manifest)
         self.assertIn("**Combat complete** yes", text)
+        self.assertIn("**San Luis sunk** ? | **Sound cleared** ?", text)
         self.assertIn("**Full campaign** no", text)
         self.assertIn("| UK01 | Victory | 90 | 0 | 0 | 0 | 0 | `start.sav` |", text)
         self.batch(self.fail, finish=lambda p, i, a: append(p, "".join(event(j, None) for j in (26, 27, 28))))
